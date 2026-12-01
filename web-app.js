@@ -16,7 +16,7 @@ function decodeKey(s){return Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_
 async function subscribeDevice(r){const key=decodeKey(registryKey);let sub=await timeout(r.pushManager.getSubscription());const old=sub?.options?.applicationServerKey;if(sub&&registryURL&&old){const a=new Uint8Array(old);if(a.length!==key.length||a.some((x,i)=>x!==key[i])){await timeout(sub.unsubscribe());sub=null}}return sub||await timeout(r.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key}),15000)}
 let autoBusy=false;async function autoRegister(){if(autoBusy||busyAction||!registryURL||perm()!=='granted'||localStorage.getItem('omni-push-off')==='1'||(remote?.registered&&remote?.nextDelivery))return;autoBusy=true;try{subscription=await subscribeDevice(await ready());remote=await registryCall('register');remoteFresh=true;refresh()}catch(e){feedback.textContent=tr('Registro remoto pendiente: ','Remote registration pending: ','Registro remoto pendente: ')+(e.message||'Error')}finally{autoBusy=false}}
 
-async function registryCall(action,sub=subscription){if(!registryURL)await registryConfig();if(!registryURL||!sub)throw Error(tr('Servidor remoto no disponible. ','Remote server unavailable. ','Servidor remoto indisponível. ')+registryError);const r=await timeout(fetch(registryURL+'/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({subscription:sub.toJSON(),timezone:Intl.DateTimeFormat().resolvedOptions().timeZone,language:lang})}),30000);const result=await r.json().catch(()=>({}));if(!r.ok)throw Error('HTTP '+r.status+(result.error?' · '+result.error:''));return result}
+async function registryCall(action,sub=subscription){if(!registryURL)await registryConfig();if(!registryURL||!sub)throw Error(tr('Servidor remoto no disponible. ','Remote server unavailable. ','Servidor remoto indisponível. ')+registryError);const r=await timeout(fetch(registryURL+'/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({subscription:sub.toJSON(),timezone:Intl.DateTimeFormat().resolvedOptions().timeZone,language:lang,appVersion:installedRelease})}),30000);const result=await r.json().catch(()=>({}));if(!r.ok)throw Error('HTTP '+r.status+(result.error?' · '+result.error:''));return result}
 
 const old=el('alertsTitle').closest('.settingBlock');old.style.display='none';el('widgetHelp').closest('.settingBlock').style.display='none';el('googlePending').style.display='none';
 el('accountText').textContent=tr('Modo invitado · no necesitás una cuenta.','Guest mode · no account required.','Modo convidado · não é necessária uma conta.');
@@ -33,7 +33,11 @@ const copy=btn(tr('Copiar código privado de registro','Copy private registratio
 const check=btn(tr('Enviar prueba REMOTA','Send REMOTE test','Enviar teste REMOTO'),()=>run(async()=>{localStorage.removeItem('omni-push-off');if(perm()!=='granted'){await activate();return}if(!await registryConfig())throw Error(tr('Servidor remoto no disponible. ','Remote server unavailable. ','Servidor remoto indisponível. ')+registryError);const r=await ready();subscription=await subscribeDevice(r);await checkRemote();if(!remote?.registered||!remote?.nextDelivery){remote=await registryCall('register')}else{remote=await registryCall('test')}remoteFresh=true;feedback.textContent=tr('Prueba remota aceptada por el servicio push. Buscá el aviso «OMNI Lunar · WEB».','Remote test accepted by the push service. Look for “OMNI Lunar · WEB”.','Teste remoto aceito pelo serviço push. Procure “OMNI Lunar · WEB”.')}));
 block.append(enable,disable,test,copy,check);
 
-const VERSION='3.8.23', RELEASE='2026-11-26-resonance-feedback-3.8.23';
+const VERSION='3.8.24', RELEASE='2026-12-01-update-reminders-3.8.24';
+const installedRelease={version:VERSION,release:RELEASE};
+function validRelease(x){return !!x&&typeof x.version==='string'&&/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(x.version)&&typeof x.release==='string'&&/^[a-zA-Z0-9._-]{1,120}$/.test(x.release)}
+function newer(latest,installed){if(!validRelease(latest)||!validRelease(installed))return false;const a=latest.version.split('.').map(Number),b=installed.version.split('.').map(Number);for(let i=0;i<3;i++){if(a[i]!==b[i])return a[i]>b[i]}return false}
+
 const updates=document.createElement('div');updates.className='settingBlock';
 const updateTitle=document.createElement('strong');updateTitle.textContent=tr('Actualizaciones','Updates','Atualizações');
 const updateState=document.createElement('p');updateState.setAttribute('role','status');updateState.setAttribute('aria-live','polite');
@@ -41,24 +45,32 @@ const updateVersion=document.createElement('p');updateVersion.textContent=tr('Ve
 const updateButton=btn(tr('Buscar actualizaciones','Check for updates','Buscar atualizações'),checkUpdate);updateButton.type='button';
 updates.append(updateTitle,updateVersion,updateButton,updateState);block.after(updates);
 try{const expected=sessionStorage.getItem('omni-update-target');if(expected){sessionStorage.removeItem('omni-update-target');updateState.textContent=expected===RELEASE?tr('Aplicación actualizada correctamente.','Application updated successfully.','Aplicativo atualizado com sucesso.'):tr('La actualización todavía no está disponible en este dispositivo. Volvé a intentar.','The update is not available on this device yet. Try again.','A atualização ainda não está disponível neste dispositivo. Tente novamente.')}}catch{}
+const updateBanner=el('omniUpdateBanner'),bannerButton=el('omniUpdateNow'),bannerTitle=el('omniUpdateTitle'),bannerDetail=el('omniUpdateDetail');
+let publishedVersion=null,versionCheck=null,lastVersionCheck=0;
+bannerButton.textContent=tr('Actualizar','Update','Atualizar');
+bannerButton.onclick=()=>checkUpdate();
+function renderUpdateNotice(latest){publishedVersion=latest;const pending=newer(latest,installedRelease);if(updateBanner.hidden===pending)updateBanner.hidden=!pending;if(pending){bannerTitle.textContent=tr('Nueva versión disponible','New version available','Nova versão disponível');bannerDetail.textContent=tr('Actualizá OMNI Lunar a la versión ','Update OMNI Lunar to version ','Atualize o OMNI Lunar para a versão ')+latest.version;}}
+async function fetchPublishedVersion(){const response=await timeout(fetch(new URL('version.json?check='+Date.now(),root).href,{cache:'no-store'}),10000);if(!response.ok)throw Error('HTTP '+response.status);const latest=await response.json();if(!validRelease(latest))throw Error(tr('Versión no válida.','Invalid version.','Versão inválida.'));renderUpdateNotice(latest);lastVersionCheck=Date.now();return latest}
+async function backgroundVersionCheck(force=false){if(versionCheck)return versionCheck;if(!force&&Date.now()-lastVersionCheck<60000)return publishedVersion;versionCheck=fetchPublishedVersion().catch(()=>null).finally(()=>versionCheck=null);return versionCheck}
+function onVersionResume(){if(!document.hidden)backgroundVersionCheck()}
+window.addEventListener('focus',onVersionResume);window.addEventListener('pageshow',onVersionResume);window.addEventListener('online',()=>backgroundVersionCheck(true));document.addEventListener('visibilitychange',onVersionResume);setInterval(onVersionResume,300000);
+if(navigator.serviceWorker)navigator.serviceWorker.addEventListener('message',e=>{if(e.data?.type==='OMNI_UPDATE_AVAILABLE'){backgroundVersionCheck(true);window.scrollTo({top:0,behavior:'instant'})}});
+backgroundVersionCheck(true);
 async function checkUpdate(){
 if(updateButton.disabled)return;
-updateButton.disabled=true;updateButton.textContent=tr('Buscando…','Checking…','Buscando…');updateState.textContent=tr('Comprobando la versión publicada…','Checking the published version…','Verificando a versão publicada…');
+updateButton.disabled=true;bannerButton.disabled=true;bannerButton.textContent=tr('Buscando…','Checking…','Buscando…');updateButton.textContent=tr('Buscando…','Checking…','Buscando…');updateState.textContent=tr('Comprobando la versión publicada…','Checking the published version…','Verificando a versão publicada…');
 try{
-const response=await timeout(fetch(new URL('version.json?check='+Date.now(),root).href,{cache:'no-store'}),10000);
-if(!response.ok)throw Error('HTTP '+response.status);
-const latest=await response.json();
-if(typeof latest.release!=='string'||typeof latest.version!=='string'||!latest.release)throw Error(tr('Versión no válida.','Invalid version.','Versão inválida.'));
+const latest=await fetchPublishedVersion();
 if('serviceWorker'in navigator){
 const reg=await timeout(navigator.serviceWorker.getRegistration(),8000);
 if(reg){await timeout(reg.update(),15000);if(reg.waiting)reg.waiting.postMessage({type:'OMNI_SKIP_WAITING'});}
 }
-if(latest.release===RELEASE){updateState.textContent=tr('Ya tenés la última versión publicada: ','You already have the latest published version: ','Você já tem a versão publicada mais recente: ')+VERSION;return}
-updateButton.textContent=tr('Actualizando…','Updating…','Atualizando…');updateState.textContent=tr('Instalando la versión ','Installing version ','Instalando a versão ')+latest.version+'…';
+if(!newer(latest,installedRelease)){updateState.textContent=tr('Ya tenés la última versión publicada: ','You already have the latest published version: ','Você já tem a versão publicada mais recente: ')+VERSION;return}
+bannerButton.textContent=tr('Actualizando…','Updating…','Atualizando…');updateButton.textContent=tr('Actualizando…','Updating…','Atualizando…');updateState.textContent=tr('Instalando la versión ','Installing version ','Instalando a versão ')+latest.version+'…';
 try{sessionStorage.setItem('omni-update-target',latest.release)}catch{}
 const next=new URL(location.href);next.searchParams.set('omni-update',Date.now().toString());location.replace(next.href);
-}catch(e){updateState.textContent=tr('No se pudo comprobar la actualización. Revisá la conexión y volvé a intentar. ','Could not check for updates. Check your connection and retry. ','Não foi possível verificar a atualização. Verifique a conexão e tente novamente. ')+(e.message||'');}
-finally{updateButton.disabled=false;updateButton.textContent=tr('Buscar actualizaciones','Check for updates','Buscar atualizações')}
+}catch(e){updateState.textContent=tr('No se pudo comprobar la actualización. Revisá la conexión y volvé a intentar. ','Could not check for updates. Check your connection and retry. ','Não foi possível verificar a atualização. Verifique a conexão e tente novamente. ')+(e.message||'');if(!updateBanner.hidden)bannerDetail.textContent=tr('No se pudo actualizar. Volvé a intentar.','Could not update. Try again.','Não foi possível atualizar. Tente novamente.');}
+finally{bannerButton.disabled=false;bannerButton.textContent=tr('Actualizar','Update','Atualizar');updateButton.disabled=false;updateButton.textContent=tr('Buscar actualizaciones','Check for updates','Buscar atualizações')}
 }
 
 function visible(b,v){if(b.hidden===v)b.hidden=!v;const display=v?'inline-block':'none';if(b.style.display!==display)b.style.display=display}
